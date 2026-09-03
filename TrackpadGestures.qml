@@ -364,6 +364,7 @@ Panel {
         Text {
           width: parent.width
           text: root.statusText || "Changes apply automatically"
+          textFormat: Text.PlainText
           color: Qt.darker(root.barForeground, 1.35)
           font.family: root.bar ? root.bar.fontFamily : Style.font.family
           font.pixelSize: Style.font.caption
