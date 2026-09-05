@@ -14,10 +14,6 @@ for command_name in jq hyprctl omarchy-shell; do
   }
 done
 
-[[ -f $plugin_dir/manifest.json ]] || {
-  echo "Install the plugin first: omarchy plugin add https://github.com/mpweaver/omarchy-trackpad-gestures --yes" >&2
-  exit 1
-}
 [[ -f $hypr_input ]] || {
   echo "Missing Omarchy Hyprland input file: $hypr_input" >&2
   exit 1
@@ -26,6 +22,40 @@ done
   echo "Missing Omarchy shell configuration: $shell_config" >&2
   exit 1
 }
+
+# The same script works when downloaded on its own or run from the checkout.
+# Do not overwrite an existing checkout or silently pull over local changes.
+if [[ ! -f $plugin_dir/manifest.json ]]; then
+  if [[ -e $plugin_dir || -L $plugin_dir ]]; then
+    echo "Plugin directory exists without a manifest: $plugin_dir" >&2
+    exit 1
+  fi
+  # Omarchy's plugin manager currently installs under HOME, not XDG_CONFIG_HOME.
+  if [[ ${XDG_CONFIG_HOME:-$HOME/.config} != "$HOME/.config" ]]; then
+    echo "Automatic download requires XDG_CONFIG_HOME to be unset or set to $HOME/.config." >&2
+    echo "For a custom config directory, place the plugin checkout at $plugin_dir first." >&2
+    exit 1
+  fi
+  for command_name in git omarchy; do
+    command -v "$command_name" >/dev/null 2>&1 || {
+      echo "Missing required command: $command_name" >&2
+      exit 1
+    }
+  done
+  omarchy plugin add https://github.com/mpweaver/omarchy-trackpad-gestures --yes
+fi
+
+# A failed or incomplete plugin download must never reach the config writes.
+jq -e --arg id "$plugin_id" '.id == $id' "$plugin_dir/manifest.json" >/dev/null || {
+  echo "Missing or invalid Trackpad Gestures manifest: $plugin_dir/manifest.json" >&2
+  exit 1
+}
+for helper in apply-gestures.sh screenshot-editor.sh uninstall.sh; do
+  [[ -f $plugin_dir/$helper ]] || {
+    echo "Incomplete plugin checkout: missing $helper" >&2
+    exit 1
+  }
+done
 
 cp -a "$hypr_input" "$hypr_input.bak.trackpad-gestures.$stamp"
 cp -a "$shell_config" "$shell_config.bak.trackpad-gestures.$stamp"

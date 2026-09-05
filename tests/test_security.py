@@ -155,6 +155,81 @@ class SecurityTests(unittest.TestCase):
                 self.assertEqual(command.stdout, str(helper))
                 self.assertFalse((self.root / 'INJECTION').exists())
 
+    def prepare_bootstrap(self):
+        # Mirror the plugin manager's standard HOME/.config destination.
+        home = self.root / 'bootstrap-home'
+        home.mkdir()
+        shutil.move(self.config, home / '.config')
+        self.config = home / '.config'
+        self.hypr = self.config / 'hypr'
+        self.shell = self.config / 'omarchy/shell.json'
+        self.plugin = self.config / 'omarchy/plugins/user.trackpad-gestures'
+        self.output = self.hypr / 'gestures-generated.lua'
+        source = self.root / 'download-source'
+        shutil.move(self.plugin, source)
+        self.env['HOME'] = str(home)
+        self.env.pop('XDG_CONFIG_HOME', None)
+        self.env['TRACKPAD_TEST_SOURCE'] = str(source)
+        self.env['TRACKPAD_TEST_LOG'] = str(self.root / 'plugin-add.log')
+        manager = self.bin / 'omarchy'
+        manager.write_text('''#!/bin/bash
+set -eu
+printf '%s\n' "$*" >> "$TRACKPAD_TEST_LOG"
+[[ ${TRACKPAD_TEST_FAIL:-0} == 0 ]] || exit 23
+cp -a -- "$TRACKPAD_TEST_SOURCE" "$HOME/.config/omarchy/plugins/user.trackpad-gestures"
+''')
+        manager.chmod(0o755)
+        return source
+
+    def test_standalone_bootstrap_and_repeat_install(self):
+        self.prepare_bootstrap()
+        standalone = self.root / 'downloaded-install.sh'
+        shutil.copy(REPO / 'install.sh', standalone)
+        for _ in range(2):
+            result = subprocess.run(['bash', str(standalone)], env=self.env,
+                                    capture_output=True, text=True, cwd=self.root)
+            self.assert_ok(result)
+        self.assertTrue((self.plugin / 'manifest.json').exists())
+        self.assertEqual((self.root / 'plugin-add.log').read_text().splitlines(),
+                         ['plugin add https://github.com/mpweaver/omarchy-trackpad-gestures --yes'])
+        self.assertEqual((self.hypr / 'input.lua').read_text().count('-- user.trackpad-gestures:start'), 1)
+        import json
+        entries = json.loads(self.shell.read_text())['bar']['layout']['right']
+        self.assertEqual(entries, [{'id': 'user.trackpad-gestures'}])
+        self.assert_clean()
+
+    def test_bootstrap_download_failure_leaves_config_untouched(self):
+        self.prepare_bootstrap()
+        original = self.shell.read_bytes(), (self.hypr / 'input.lua').read_bytes()
+        self.env['TRACKPAD_TEST_FAIL'] = '1'
+        self.assertEqual(self.run_script('install.sh').returncode, 23)
+        self.assertEqual(original, (self.shell.read_bytes(), (self.hypr / 'input.lua').read_bytes()))
+        self.assertFalse(list(self.config.rglob('*.bak.*')))
+        self.assert_clean()
+
+    def test_incomplete_download_leaves_config_untouched(self):
+        source = self.prepare_bootstrap()
+        (source / 'screenshot-editor.sh').unlink()
+        original = self.shell.read_bytes(), (self.hypr / 'input.lua').read_bytes()
+        self.assertNotEqual(self.run_script('install.sh').returncode, 0)
+        self.assertEqual(original, (self.shell.read_bytes(), (self.hypr / 'input.lua').read_bytes()))
+        self.assertFalse(list(self.config.rglob('*.bak.*')))
+
+    def test_wrong_manifest_leaves_config_untouched(self):
+        (self.plugin / 'manifest.json').write_text('{"id":"another.plugin"}')
+        original = self.shell.read_bytes(), (self.hypr / 'input.lua').read_bytes()
+        self.assertNotEqual(self.run_script('install.sh').returncode, 0)
+        self.assertEqual(original, (self.shell.read_bytes(), (self.hypr / 'input.lua').read_bytes()))
+
+    def test_custom_config_bootstrap_fails_before_download(self):
+        shutil.rmtree(self.plugin)
+        original = self.shell.read_bytes(), (self.hypr / 'input.lua').read_bytes()
+        result = self.run_script('install.sh')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('Automatic download requires', result.stderr)
+        self.assertEqual(original, (self.shell.read_bytes(), (self.hypr / 'input.lua').read_bytes()))
+
+
 
 if __name__ == '__main__':
     unittest.main()

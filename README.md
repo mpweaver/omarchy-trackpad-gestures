@@ -14,12 +14,32 @@ The popup configures 2-, 3-, and 4-finger swipes and pinches, toggles all gestur
 
 ## Install
 
+Run this block in a terminal. It downloads the single installer to a unique
+temporary file, runs it only after the download succeeds, and cleans up afterward:
+
 ```bash
-omarchy plugin add https://github.com/mpweaver/omarchy-trackpad-gestures --yes
-~/.config/omarchy/plugins/user.trackpad-gestures/install.sh
+(
+  set -e
+  installer=$(mktemp)
+  trap 'rm -f -- "$installer"' EXIT
+  curl -fsSL https://raw.githubusercontent.com/mpweaver/omarchy-trackpad-gestures/main/install.sh -o "$installer"
+  bash "$installer"
+)
 ```
 
-Omarchy manages the repository checkout. The second command performs the additional Hyprland integration that a standard bar widget does not need: it backs up `~/.config/hypr/input.lua` and `~/.config/omarchy/shell.json`, adds the plugin to the right side of the bar, and reloads Hyprland. It is safe to run again.
+The installer downloads and registers the plugin through `omarchy plugin add`
+if it is missing, then backs up `input.lua` and `shell.json`, adds the widget
+to the right side of the bar, and reloads Hyprland. No separate plugin-add
+command is needed. The download block requires `curl`.
+
+If you already have the checkout, you can run `bash install.sh` directly.
+Repeated runs preserve the checkout and do not duplicate the widget or loader.
+Use the update commands below to download newer plugin code.
+
+Automatic download uses Omarchy's standard `~/.config` location. For a custom
+`XDG_CONFIG_HOME`, place the checkout at
+`$XDG_CONFIG_HOME/omarchy/plugins/user.trackpad-gestures` first, then run its
+`install.sh`; the configuration and helper paths honor that location.
 
 ## First-run preset
 
