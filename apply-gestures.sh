@@ -25,7 +25,11 @@ directions=(left right up down pinchin pinchout)
 actions=(none workspace relative_workspace move resize special close fullscreen maximize float tile cursor_zoom scroll_move focus)
 config_dir="${XDG_CONFIG_HOME:-$HOME/.config}/hypr"
 output="$config_dir/gestures-generated.lua"
-temporary="$output.tmp"
+temporary=$(mktemp -- "$output.tmp.XXXXXXXXXX")
+trap 'rm -f -- "$temporary"' EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 valid_action() {
   local candidate=$1 allowed
@@ -118,13 +122,18 @@ LUA
       capture_command='omarchy-capture-screenrecording --stop-recording || omarchy-menu toggle trigger.capture.screenrecord'
       capture_description='Trackpad screen recording'
     elif [[ $screenshot_editor == true ]]; then
-      capture_command="$HOME/.config/omarchy/plugins/user.trackpad-gestures/screenshot-editor.sh"
+      # Keep the environment lookup in the command, inside shell quotes.
+      # Never interpolate a home/config path into executable Lua or shell text.
+      capture_command='exec "${XDG_CONFIG_HOME:-$HOME/.config}/omarchy/plugins/user.trackpad-gestures/screenshot-editor.sh"'
       capture_description='Trackpad screenshot with editor'
     else
       capture_command='omarchy-capture-screenshot smart copy'
       capture_description='Trackpad screenshot'
     fi
 
+    # Encode the fixed command as a Lua string (a separate quoting layer).
+    capture_command=${capture_command//\\/\\\\}
+    capture_command=${capture_command//\"/\\\"}
     printf 'o.bind("mouse:%s", "%s", "%s", { mouse = true })\n' "$capture_button" "$capture_description" "$capture_command"
   fi
 if [[ $enabled == true ]]; then
@@ -173,7 +182,11 @@ if [[ $enabled == true ]]; then
   fi
 } > "$temporary"
 
-mv "$temporary" "$output"
+# New generated configurations are private; retain an existing file's mode.
+if [[ -f $output && ! -L $output ]]; then
+  chmod --reference="$output" -- "$temporary"
+fi
+mv -fT -- "$temporary" "$output"
 hyprctl reload >/dev/null
 errors=$(hyprctl configerrors)
 if [[ -n $errors ]]; then

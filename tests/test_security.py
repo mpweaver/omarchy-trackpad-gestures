@@ -1,0 +1,160 @@
+"""Isolated regression tests; requires Python 3, Bash, jq, Lua and luac.
+
+Run: python -m unittest discover -s tests -v
+Desktop commands are stubbed; all configuration writes stay in temporary dirs.
+"""
+import os
+from pathlib import Path
+import shutil
+import stat
+import subprocess
+import tempfile
+import unittest
+
+REPO = Path(__file__).resolve().parents[1]
+DEFAULTS = ['true', 'clickfinger', 'lrm', 'threefinger', 'screenshot', 'false'] + ['none'] * 18
+
+
+class SecurityTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix='trackpad-security-')
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.config = self.root / 'config'
+        self.hypr = self.config / 'hypr'
+        self.hypr.mkdir(parents=True)
+        self.plugin = self.config / 'omarchy/plugins/user.trackpad-gestures'
+        self.plugin.mkdir(parents=True)
+        for name in ['manifest.json', 'apply-gestures.sh', 'screenshot-editor.sh', 'uninstall.sh']:
+            shutil.copy(REPO / name, self.plugin / name)
+        self.shell = self.config / 'omarchy/shell.json'
+        self.shell.write_text('{"bar":{"layout":{"right":[]}}}\n')
+        (self.hypr / 'input.lua').write_text('-- fixture\n')
+        self.bin = self.root / 'bin'
+        self.bin.mkdir()
+        for name in ['hyprctl', 'omarchy-shell']:
+            p = self.bin / name
+            p.write_text('#!/bin/sh\nexit 0\n')
+            p.chmod(0o755)
+        self.env = dict(os.environ, HOME=str(self.root / 'home'),
+                        XDG_CONFIG_HOME=str(self.config),
+                        PATH=str(self.bin) + ':/usr/bin:/bin')
+        self.output = self.hypr / 'gestures-generated.lua'
+
+    def run_script(self, name, args=(), env=None):
+        return subprocess.run(['bash', str(REPO / name), *args],
+                              env=env or self.env, capture_output=True, text=True,
+                              umask=0o022, timeout=10)
+
+    def assert_ok(self, result):
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def assert_clean(self):
+        self.assertEqual(list(self.hypr.glob('*.tmp.*')), [])
+        self.assertEqual(list(self.shell.parent.glob('*.tmp.trackpad-gestures.*')), [])
+
+    def test_shell_config_permissions_preserved(self):
+        for script in ['install.sh', 'uninstall.sh']:
+            for mode in [0o600, 0o640]:
+                with self.subTest(script=script, mode=oct(mode)):
+                    self.shell.chmod(mode)
+                    self.assert_ok(self.run_script(script))
+                    self.assertEqual(stat.S_IMODE(self.shell.stat().st_mode), mode)
+                    self.assert_clean()
+
+    def test_generated_permissions(self):
+        self.assert_ok(self.run_script('apply-gestures.sh', DEFAULTS))
+        self.assertEqual(stat.S_IMODE(self.output.stat().st_mode), 0o600)
+        self.output.chmod(0o640)
+        self.assert_ok(self.run_script('apply-gestures.sh', DEFAULTS))
+        self.assertEqual(stat.S_IMODE(self.output.stat().st_mode), 0o640)
+        self.assert_clean()
+
+    def test_predictable_symlinks_not_followed(self):
+        sentinel = self.root / 'sentinel'
+        sentinel.write_text('untouched')
+        for script, old_tmp, args in [
+            ('apply-gestures.sh', Path(str(self.output) + '.tmp'), DEFAULTS),
+            ('install.sh', Path(str(self.shell) + '.tmp.trackpad-gestures'), []),
+            ('uninstall.sh', Path(str(self.shell) + '.tmp.trackpad-gestures'), []),
+        ]:
+            with self.subTest(script=script):
+                old_tmp.unlink(missing_ok=True)
+                old_tmp.symlink_to(sentinel)
+                self.assert_ok(self.run_script(script, args))
+                self.assertEqual(sentinel.read_text(), 'untouched')
+                self.assertFalse(self.output.is_symlink())
+                self.assertFalse(self.shell.is_symlink())
+
+    def test_generated_destination_symlink_replaced(self):
+        sentinel = self.root / 'sentinel'
+        sentinel.write_text('untouched')
+        self.output.symlink_to(sentinel)
+        self.assert_ok(self.run_script('apply-gestures.sh', DEFAULTS))
+        self.assertEqual(sentinel.read_text(), 'untouched')
+        self.assertFalse(self.output.is_symlink())
+        self.assert_clean()
+
+    def test_invalid_settings_preserve_output_and_clean_temp(self):
+        self.output.write_text('-- preserved\n')
+        for index in list(range(6)) + list(range(10, 24)):
+            with self.subTest(index=index):
+                args = DEFAULTS.copy()
+                args[index] = '$(touch INJECTION); "\\\n'
+                self.assertEqual(self.run_script('apply-gestures.sh', args).returncode, 2)
+                self.assertEqual(self.output.read_text(), '-- preserved\n')
+                self.assert_clean()
+        self.assertFalse((self.root / 'INJECTION').exists())
+
+    def test_jq_failure_preserves_config_and_cleans_temp(self):
+        self.shell.write_text('{broken json')
+        self.shell.chmod(0o600)
+        for script in ['install.sh', 'uninstall.sh']:
+            with self.subTest(script=script):
+                self.assertNotEqual(self.run_script(script).returncode, 0)
+                self.assertEqual(self.shell.read_text(), '{broken json')
+                self.assertEqual(stat.S_IMODE(self.shell.stat().st_mode), 0o600)
+                self.assert_clean()
+
+    def test_all_actions_generate_valid_lua(self):
+        for action in 'none workspace relative_workspace move resize special close fullscreen maximize float tile cursor_zoom scroll_move focus'.split():
+            with self.subTest(action=action):
+                args = DEFAULTS[:6] + [action] * 18
+                self.assert_ok(self.run_script('apply-gestures.sh', args))
+                self.assert_ok(subprocess.run(['luac', '-p', str(self.output)], capture_output=True, text=True))
+
+    def test_editor_path_round_trip_through_lua_and_shell(self):
+        # These bytes must remain literal, through both interpreters.
+        odd = 'space \' " \\ $(touch INJECTION) `touch INJECTION`\nnext'
+        for use_xdg in [False, True]:
+            with self.subTest(use_xdg=use_xdg):
+                home = self.root / ('home-' + odd)
+                config = self.root / ('xdg-' + odd) if use_xdg else home / '.config'
+                (config / 'hypr').mkdir(parents=True, exist_ok=True)
+                helper = config / 'omarchy/plugins/user.trackpad-gestures/screenshot-editor.sh'
+                helper.parent.mkdir(parents=True, exist_ok=True)
+                helper.write_text('#!/bin/sh\nprintf "%s" "$0"\n')
+                helper.chmod(0o755)
+                env = dict(self.env, HOME=str(home))
+                env.pop('XDG_CONFIG_HOME', None)
+                if use_xdg:
+                    env['XDG_CONFIG_HOME'] = str(config)
+                args = DEFAULTS.copy()
+                args[5] = 'true'
+                self.assert_ok(self.run_script('apply-gestures.sh', args, env))
+                generated = config / 'hypr/gestures-generated.lua'
+                lua = 'hl={config=function() end}; o={bind=function(_,_,cmd) io.write(cmd) end}; dofile(arg[1])'
+                harness = self.root / 'read-binding.lua'
+                harness.write_text(lua)
+                result = subprocess.run(['lua', str(harness), str(generated)], env=env,
+                                        capture_output=True, text=True, cwd=self.root)
+                self.assert_ok(result)
+                command = subprocess.run(['/bin/sh', '-c', result.stdout], env=env,
+                                         capture_output=True, text=True, cwd=self.root)
+                self.assert_ok(command)
+                self.assertEqual(command.stdout, str(helper))
+                self.assertFalse((self.root / 'INJECTION').exists())
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -15,9 +15,14 @@ if [[ -f $hypr_input ]]; then
 fi
 
 if [[ -f $shell_config ]]; then
-  shell_tmp="$shell_config.tmp.trackpad-gestures"
+  shell_tmp=$(mktemp -- "$shell_config.tmp.trackpad-gestures.XXXXXXXXXX")
+  trap 'rm -f -- "$shell_tmp"' EXIT
+  trap 'exit 129' HUP
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
   jq '.bar.layout.right |= map(select(.id != "user.trackpad-gestures"))' "$shell_config" > "$shell_tmp"
-  mv "$shell_tmp" "$shell_config"
+  chmod --reference="$shell_config" -- "$shell_tmp"
+  mv -fT -- "$shell_tmp" "$shell_config"
 fi
 
 if [[ -f $generated ]]; then

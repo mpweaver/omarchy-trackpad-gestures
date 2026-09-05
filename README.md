@@ -55,6 +55,14 @@ omarchy plugin remove user.trackpad-gestures --yes
 
 Run the cleanup script first so the generated Hyprland configuration is removed before Omarchy deletes the plugin directory.
 
+## Regression tests
+
+Run `python -m unittest discover -s tests -v` with Python 3, Bash, jq, Lua,
+and luac installed. Tests use temporary configuration directories and stub
+Hyprland/shell commands; they do not modify your desktop configuration.
+They cover file permissions, temporary-file symlinks, failure cleanup,
+action validation, and screenshot-editor paths containing shell metacharacters.
+
 ## License
 
 MIT

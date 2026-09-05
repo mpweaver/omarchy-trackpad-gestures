@@ -9,7 +9,8 @@ Panel {
   moduleName: "user.trackpad-gestures"
   ipcTarget: "user.trackpad-gestures"
 
-  readonly property string helperPath: Quickshell.env("HOME") + "/.config/omarchy/plugins/user.trackpad-gestures/apply-gestures.sh"
+  readonly property string helperPath: (Quickshell.env("XDG_CONFIG_HOME") || (Quickshell.env("HOME") + "/.config"))
+    + "/omarchy/plugins/user.trackpad-gestures/apply-gestures.sh"
   readonly property var directions: [
     { key: "left", label: "Swipe left" },
     { key: "right", label: "Swipe right" },

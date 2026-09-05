@@ -33,20 +33,27 @@ cp -a "$shell_config" "$shell_config.bak.trackpad-gestures.$stamp"
 if ! grep -Fq -- '-- user.trackpad-gestures:start' "$hypr_input"; then
   {
     printf '\n%s\n' '-- user.trackpad-gestures:start'
-    printf '%s\n' 'local trackpad_gesture_config = os.getenv("HOME") .. "/.config/hypr/gestures-generated.lua"'
+    printf '%s\n' 'local trackpad_config_home = os.getenv("XDG_CONFIG_HOME")'
+    printf '%s\n' 'if not trackpad_config_home or trackpad_config_home == "" then trackpad_config_home = os.getenv("HOME") .. "/.config" end'
+    printf '%s\n' 'local trackpad_gesture_config = trackpad_config_home .. "/hypr/gestures-generated.lua"'
     printf '%s\n' 'local trackpad_gesture_loader = loadfile(trackpad_gesture_config)'
     printf '%s\n' 'if trackpad_gesture_loader then trackpad_gesture_loader() end'
     printf '%s\n' '-- user.trackpad-gestures:end'
   } >> "$hypr_input"
 fi
 
-shell_tmp="$shell_config.tmp.trackpad-gestures"
+shell_tmp=$(mktemp -- "$shell_config.tmp.trackpad-gestures.XXXXXXXXXX")
+trap 'rm -f -- "$shell_tmp"' EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 jq '
   if any(.bar.layout.right[]?; .id == "user.trackpad-gestures") then .
   else .bar.layout.right += [{"id":"user.trackpad-gestures"}]
   end
 ' "$shell_config" > "$shell_tmp"
-mv "$shell_tmp" "$shell_config"
+chmod --reference="$shell_config" -- "$shell_tmp"
+mv -fT -- "$shell_tmp" "$shell_config"
 
 chmod +x "$plugin_dir/apply-gestures.sh" "$plugin_dir/screenshot-editor.sh" "$plugin_dir/uninstall.sh"
 omarchy-shell shell rescanPlugins || true
