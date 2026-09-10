@@ -14,32 +14,47 @@ The popup configures 2-, 3-, and 4-finger swipes and pinches, toggles all gestur
 
 ## Install
 
-Run this block in a terminal. It downloads the single installer to a unique
-temporary file, runs it only after the download succeeds, and cleans up afterward:
+Obtain the **full 40-character commit SHA from the marketplace review** for
+this plugin. A branch name, tag, or abbreviated SHA is not a review pin.
+Replace the placeholder below with that reviewed SHA before running the block.
+No repository code is executed until the fetched commit is checked.
 
 ```bash
 (
-  set -e
-  installer=$(mktemp)
-  trap 'rm -f -- "$installer"' EXIT
-  curl -fsSL https://raw.githubusercontent.com/mpweaver/omarchy-trackpad-gestures/main/install.sh -o "$installer"
-  bash "$installer"
+  set -euo pipefail
+  reviewed_commit=REPLACE_WITH_REVIEWED_40_CHARACTER_COMMIT
+  [[ $reviewed_commit =~ ^[0-9a-f]{40}$ ]] || {
+    echo "Set reviewed_commit to the full SHA from the marketplace review." >&2
+    exit 1
+  }
+  checkout=$(mktemp -d)
+  trap 'rm -rf -- "$checkout"' EXIT
+  git -C "$checkout" init -q
+  git -C "$checkout" remote add origin https://github.com/mpweaver/omarchy-trackpad-gestures.git
+  git -C "$checkout" fetch --depth 1 origin "$reviewed_commit"
+  git -C "$checkout" checkout --detach "$reviewed_commit"
+  test "$(git -C "$checkout" rev-parse HEAD)" = "$reviewed_commit"
+  bash "$checkout/install.sh" --commit "$reviewed_commit"
 )
 ```
 
-The installer downloads and registers the plugin through `omarchy plugin add`
-if it is missing, then backs up `input.lua` and `shell.json`, adds the widget
-to the right side of the bar, and reloads Hyprland. No separate plugin-add
-command is needed. The download block requires `curl`.
+The installer verifies the clean source checkout and installs through
+`omarchy plugin add` using that **local detached checkout**, not remote HEAD.
+It verifies the installed checkout matches the same commit before backing up
+and modifying `input.lua` and `shell.json`. It then adds the widget and reloads
+Hyprland. Standalone installer downloads are not supported.
 
-If you already have the checkout, you can run `bash install.sh` directly.
-Repeated runs preserve the checkout and do not duplicate the widget or loader.
-Use the update commands below to download newer plugin code.
+For an existing installation, the installed commit must already match the
+reviewed SHA and its working tree must be clean. A mismatch stops before
+configuration writes. Repeating installation at the same SHA does not duplicate
+the widget or loader. Do not substitute the latest upstream HEAD for a reviewed
+SHA simply to bypass this check.
 
-Automatic download uses Omarchy's standard `~/.config` location. For a custom
-`XDG_CONFIG_HOME`, place the checkout at
-`$XDG_CONFIG_HOME/omarchy/plugins/user.trackpad-gestures` first, then run its
-`install.sh`; the configuration and helper paths honor that location.
+Automatic plugin registration uses Omarchy's standard `~/.config` location.
+For a custom `XDG_CONFIG_HOME`, clone the repository into
+`$XDG_CONFIG_HOME/omarchy/plugins/user.trackpad-gestures`, fetch and detach at
+the reviewed SHA, and run that checkout's installer with `--commit` and the
+same SHA. Configuration and helper paths honor that location.
 
 ## First-run preset
 
@@ -61,9 +76,22 @@ When the screenshot-editor toggle is enabled, the plugin uses `omarchy-screensho
 
 ## Update
 
+Obtain the newly reviewed full commit SHA. Preserve any local changes separately,
+then fetch and detach the installed checkout at that exact commit before running
+its installer. Do not execute an installer from mutable `main`.
+
 ```bash
-omarchy plugin update user.trackpad-gestures --yes
-~/.config/omarchy/plugins/user.trackpad-gestures/install.sh
+(
+  set -euo pipefail
+  reviewed_commit=REPLACE_WITH_REVIEWED_40_CHARACTER_COMMIT
+  [[ $reviewed_commit =~ ^[0-9a-f]{40}$ ]] || exit 1
+  plugin_dir="${XDG_CONFIG_HOME:-$HOME/.config}/omarchy/plugins/user.trackpad-gestures"
+  test -z "$(git -C "$plugin_dir" status --porcelain --untracked-files=all)"
+  git -C "$plugin_dir" fetch https://github.com/mpweaver/omarchy-trackpad-gestures.git "$reviewed_commit"
+  git -C "$plugin_dir" checkout --detach "$reviewed_commit"
+  test "$(git -C "$plugin_dir" rev-parse HEAD)" = "$reviewed_commit"
+  bash "$plugin_dir/install.sh" --commit "$reviewed_commit"
+)
 ```
 
 ## Uninstall

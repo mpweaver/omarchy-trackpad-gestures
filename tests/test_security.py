@@ -25,8 +25,15 @@ class SecurityTests(unittest.TestCase):
         self.hypr.mkdir(parents=True)
         self.plugin = self.config / 'omarchy/plugins/user.trackpad-gestures'
         self.plugin.mkdir(parents=True)
-        for name in ['manifest.json', 'apply-gestures.sh', 'screenshot-editor.sh', 'uninstall.sh']:
+        for name in ['manifest.json', 'apply-gestures.sh', 'screenshot-editor.sh', 'uninstall.sh', 'install.sh']:
             shutil.copy(REPO / name, self.plugin / name)
+        subprocess.run(['git', 'init', '-q', str(self.plugin)], check=True)
+        subprocess.run(['git', '-C', str(self.plugin), 'add', '.'], check=True)
+        subprocess.run(['git', '-C', str(self.plugin), '-c', 'user.name=Test',
+                        '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'fixture'], check=True)
+        self.commit = subprocess.check_output(['git', '-C', str(self.plugin), 'rev-parse', 'HEAD'], text=True).strip()
+        subprocess.run(['git', '-C', str(self.plugin), 'checkout', '--detach', '-q', self.commit], check=True)
+        self.source_checkout = self.plugin
         self.shell = self.config / 'omarchy/shell.json'
         self.shell.write_text('{"bar":{"layout":{"right":[]}}}\n')
         (self.hypr / 'input.lua').write_text('-- fixture\n')
@@ -42,7 +49,10 @@ class SecurityTests(unittest.TestCase):
         self.output = self.hypr / 'gestures-generated.lua'
 
     def run_script(self, name, args=(), env=None):
-        return subprocess.run(['bash', str(REPO / name), *args],
+        script = self.source_checkout / name if name == 'install.sh' else REPO / name
+        if name == 'install.sh':
+            args = ['--commit', self.commit, *args]
+        return subprocess.run(['bash', str(script), *args],
                               env=env or self.env, capture_output=True, text=True,
                               umask=0o022, timeout=10)
 
@@ -167,6 +177,7 @@ class SecurityTests(unittest.TestCase):
         self.output = self.hypr / 'gestures-generated.lua'
         source = self.root / 'download-source'
         shutil.move(self.plugin, source)
+        self.source_checkout = source
         self.env['HOME'] = str(home)
         self.env.pop('XDG_CONFIG_HOME', None)
         self.env['TRACKPAD_TEST_SOURCE'] = str(source)
@@ -176,27 +187,60 @@ class SecurityTests(unittest.TestCase):
 set -eu
 printf '%s\n' "$*" >> "$TRACKPAD_TEST_LOG"
 [[ ${TRACKPAD_TEST_FAIL:-0} == 0 ]] || exit 23
-cp -a -- "$TRACKPAD_TEST_SOURCE" "$HOME/.config/omarchy/plugins/user.trackpad-gestures"
+git clone -q -- "$3" "$HOME/.config/omarchy/plugins/user.trackpad-gestures"
 ''')
         manager.chmod(0o755)
         return source
 
-    def test_standalone_bootstrap_and_repeat_install(self):
-        self.prepare_bootstrap()
-        standalone = self.root / 'downloaded-install.sh'
-        shutil.copy(REPO / 'install.sh', standalone)
+    def test_pinned_bootstrap_and_repeat_install(self):
+        source = self.prepare_bootstrap()
         for _ in range(2):
-            result = subprocess.run(['bash', str(standalone)], env=self.env,
-                                    capture_output=True, text=True, cwd=self.root)
-            self.assert_ok(result)
-        self.assertTrue((self.plugin / 'manifest.json').exists())
+            self.assert_ok(self.run_script('install.sh'))
+        actual = subprocess.check_output(['git', '-C', str(self.plugin), 'rev-parse', 'HEAD'], text=True).strip()
+        self.assertEqual(actual, self.commit)
         self.assertEqual((self.root / 'plugin-add.log').read_text().splitlines(),
-                         ['plugin add https://github.com/mpweaver/omarchy-trackpad-gestures --yes'])
+                         ['plugin add ' + str(source) + ' --yes'])
         self.assertEqual((self.hypr / 'input.lua').read_text().count('-- user.trackpad-gestures:start'), 1)
         import json
-        entries = json.loads(self.shell.read_text())['bar']['layout']['right']
-        self.assertEqual(entries, [{'id': 'user.trackpad-gestures'}])
+        self.assertEqual(json.loads(self.shell.read_text())['bar']['layout']['right'],
+                         [{'id': 'user.trackpad-gestures'}])
         self.assert_clean()
+
+    def test_source_on_branch_is_rejected_before_plugin_add(self):
+        source = self.prepare_bootstrap()
+        subprocess.run(['git', '-C', str(source), 'checkout', '-qb', 'mutable'], check=True)
+        result = self.run_script('install.sh')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('Detach the reviewed checkout', result.stderr)
+        self.assertFalse((self.root / 'plugin-add.log').exists())
+        self.assertFalse(list(self.config.rglob('*.bak.*')))
+
+    def test_standalone_installer_is_rejected(self):
+        standalone = self.root / 'downloaded-install.sh'
+        shutil.copy(REPO / 'install.sh', standalone)
+        result = subprocess.run(['bash', str(standalone), '--commit', self.commit],
+                                env=self.env, capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('standalone downloads are unsupported', result.stderr)
+        self.assertFalse(list(self.config.rglob('*.bak.*')))
+
+    def test_mutable_or_missing_revision_is_rejected(self):
+        for args in [[], ['--commit', 'main'], ['--commit', self.commit[:12]], ['--commit', 'f' * 40]]:
+            result = subprocess.run(['bash', str(self.source_checkout / 'install.sh'), *args],
+                                    env=self.env, capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertFalse(list(self.config.rglob('*.bak.*')))
+
+    def test_mismatched_existing_checkout_is_rejected(self):
+        source = self.root / 'reviewed-source'
+        shutil.copytree(self.plugin, source)
+        self.source_checkout = source
+        (self.plugin / 'new-file').write_text('different revision')
+        subprocess.run(['git', '-C', str(self.plugin), 'add', '.'], check=True)
+        subprocess.run(['git', '-C', str(self.plugin), '-c', 'user.name=Test',
+                        '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'new revision'], check=True)
+        self.assertNotEqual(self.run_script('install.sh').returncode, 0)
+        self.assertFalse(list(self.config.rglob('*.bak.*')))
 
     def test_bootstrap_download_failure_leaves_config_untouched(self):
         self.prepare_bootstrap()
@@ -222,7 +266,9 @@ cp -a -- "$TRACKPAD_TEST_SOURCE" "$HOME/.config/omarchy/plugins/user.trackpad-ge
         self.assertEqual(original, (self.shell.read_bytes(), (self.hypr / 'input.lua').read_bytes()))
 
     def test_custom_config_bootstrap_fails_before_download(self):
-        shutil.rmtree(self.plugin)
+        source = self.root / 'reviewed-source'
+        shutil.move(self.plugin, source)
+        self.source_checkout = source
         original = self.shell.read_bytes(), (self.hypr / 'input.lua').read_bytes()
         result = self.run_script('install.sh')
         self.assertNotEqual(result.returncode, 0)
